@@ -1,0 +1,399 @@
+import React, { useRef, useEffect, useState } from "react";
+
+export default function RobloxStyleFPS() {
+  const canvasRef = useRef(null);
+  const [score, setScore] = useState(0);
+  const [ammoInfo, setAmmoInfo] = useState({ name: "AR-15", mag: 30, inMag: 30, reserve: 90 });
+  const [weaponIndex, setWeaponIndex] = useState(0);
+
+  const weapons = [
+    { name: "AR-15", damage: 20, rpm: 720, mag: 30, range: 900, spread: 6 },
+    { name: "Sniper", damage: 120, rpm: 40, mag: 5, range: 3000, spread: 0.6 },
+    { name: "Shotgun", damage: 12, pellets: 8, rpm: 70, mag: 8, range: 600, spread: 18 },
+    { name: "SMG", damage: 14, rpm: 900, mag: 40, range: 700, spread: 10 },
+  ];
+
+  const MAP = { width: 2000, height: 1200 };
+
+  // Walls: array of rectangles {x, y, width, height}
+  const walls = [
+    { x: 500, y: 300, width: 200, height: 30 },
+    { x: 900, y: 700, width: 30, height: 300 },
+    { x: 1400, y: 500, width: 300, height: 30 },
+  ];
+
+  const player = useRef({
+    x: MAP.width / 2,
+    y: MAP.height / 2,
+    angle: 0,
+    speed: 230,
+    health: 100,
+    moving: { forward: false, back: false, left: false, right: false },
+  });
+
+  const bots = useRef([]);
+  const lastSpawn = useRef(0);
+  const maxBots = 8;
+  const lastShot = useRef(0);
+  const pointerLocked = useRef(false);
+
+  function rand(min, max) {
+    return Math.random() * (max - min) + min;
+  }
+
+  function spawnBot() {
+    const spawnEdge = Math.floor(Math.random() * 4);
+    let x, y;
+    if (spawnEdge === 0) {
+      x = rand(0, MAP.width);
+      y = -50;
+    }
+    if (spawnEdge === 1) {
+      x = rand(0, MAP.width);
+      y = MAP.height + 50;
+    }
+    if (spawnEdge === 2) {
+      x = -50;
+      y = rand(0, MAP.height);
+    }
+    if (spawnEdge === 3) {
+      x = MAP.width + 50;
+      y = rand(0, MAP.height);
+    }
+    bots.current.push({ x, y, health: 50, speed: rand(40, 80) });
+  }
+
+  // Collision detection helper: checks if circle at (x,y,r) collides with rect
+  function circleRectCollision(cx, cy, r, rx, ry, rw, rh) {
+    // Find closest point on rect to circle center
+    const closestX = Math.max(rx, Math.min(cx, rx + rw));
+    const closestY = Math.max(ry, Math.min(cy, ry + rh));
+    const dx = cx - closestX;
+    const dy = cy - closestY;
+    return dx * dx + dy * dy < r * r;
+  }
+
+  // Player movement with collision
+  function movePlayer(dx, dy) {
+    let newX = player.current.x + dx;
+    let newY = player.current.y + dy;
+
+    // Check walls collisions - simple circle with radius 20
+    for (const w of walls) {
+      if (circleRectCollision(newX, player.current.y, 20, w.x, w.y, w.width, w.height)) {
+        newX = player.current.x; // block x move
+      }
+      if (circleRectCollision(player.current.x, newY, 20, w.x, w.y, w.width, w.height)) {
+        newY = player.current.y; // block y move
+      }
+    }
+    player.current.x = Math.max(20, Math.min(MAP.width - 20, newX));
+    player.current.y = Math.max(20, Math.min(MAP.height - 20, newY));
+  }
+
+  // Bot movement with simple wall avoidance
+  function moveBot(bot, dt) {
+    const p = player.current;
+    const dx = p.x - bot.x;
+    const dy = p.y - bot.y;
+    const dist = Math.hypot(dx, dy) + 0.001;
+    const speed = bot.speed * dt;
+
+    let moveX = (dx / dist) * speed;
+    let moveY = (dy / dist) * speed;
+
+    // Check walls collision for bot (circle radius 18)
+    for (const w of walls) {
+      if (circleRectCollision(bot.x + moveX, bot.y, 18, w.x, w.y, w.width, w.height)) {
+        moveX = 0;
+      }
+      if (circleRectCollision(bot.x, bot.y + moveY, 18, w.x, w.y, w.width, w.height)) {
+        moveY = 0;
+      }
+    }
+
+    bot.x += moveX;
+    bot.y += moveY;
+  }
+
+  // Draw Roblox-style character at screen coords (px, py), scale size
+  function drawRobloxCharacter(ctx, px, py, size, color = "#3498db") {
+    const headSize = size * 0.6;
+    const bodyWidth = size * 0.5;
+    const bodyHeight = size * 0.7;
+    const limbWidth = size * 0.15;
+    const limbHeight = size * 0.5;
+
+    // Draw head (cube)
+    ctx.fillStyle = "#f1c27d"; // skin tone
+    ctx.fillRect(px - headSize / 2, py - headSize - bodyHeight, headSize, headSize);
+
+    // Draw eyes
+    ctx.fillStyle = "black";
+    ctx.fillRect(px - headSize / 5, py - headSize - bodyHeight + headSize / 3, headSize / 8, headSize / 8);
+    ctx.fillRect(px + headSize / 10, py - headSize - bodyHeight + headSize / 3, headSize / 8, headSize / 8);
+
+    // Draw mouth
+    ctx.fillRect(px - headSize / 6, py - headSize - bodyHeight + (headSize * 2) / 3, headSize / 3, headSize / 15);
+
+    // Draw torso
+    ctx.fillStyle = color;
+    ctx.fillRect(px - bodyWidth / 2, py - bodyHeight, bodyWidth, bodyHeight);
+
+    // Draw arms
+    ctx.fillRect(px - bodyWidth / 2 - limbWidth, py - bodyHeight, limbWidth, limbHeight);
+    ctx.fillRect(px + bodyWidth / 2, py - bodyHeight, limbWidth, limbHeight);
+
+    // Draw legs
+    ctx.fillRect(px - bodyWidth / 2, py, limbWidth, limbHeight);
+    ctx.fillRect(px + bodyWidth / 2 - limbWidth, py, limbWidth, limbHeight);
+  }
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    let width = Math.floor(window.innerWidth * 0.98);
+    let height = Math.floor(window.innerHeight * 0.88);
+    canvas.width = width;
+    canvas.height = height;
+
+    canvas.onclick = () => {
+      canvas.requestPointerLock?.();
+    };
+
+    function onPointerLockChange() {
+      pointerLocked.current = document.pointerLockElement === canvas;
+    }
+    document.addEventListener("pointerlockchange", onPointerLockChange);
+
+    function keyDown(e) {
+      if (e.key === "w") player.current.moving.forward = true;
+      if (e.key === "s") player.current.moving.back = true;
+      if (e.key === "a") player.current.moving.left = true;
+      if (e.key === "d") player.current.moving.right = true;
+      if (e.key === "1") setWeaponIndex(0);
+      if (e.key === "2") setWeaponIndex(1);
+      if (e.key === "3") setWeaponIndex(2);
+      if (e.key === "4") setWeaponIndex(3);
+      if (e.key === "r") reload();
+    }
+    function keyUp(e) {
+      if (e.key === "w") player.current.moving.forward = false;
+      if (e.key === "s") player.current.moving.back = false;
+      if (e.key === "a") player.current.moving.left = false;
+      if (e.key === "d") player.current.moving.right = false;
+    }
+    window.addEventListener("keydown", keyDown);
+    window.addEventListener("keyup", keyUp);
+
+    function onMouseMove(e) {
+      if (!pointerLocked.current) return;
+      player.current.angle += e.movementX * 0.12;
+      if (player.current.angle < 0) player.current.angle += 360;
+      if (player.current.angle >= 360) player.current.angle -= 360;
+    }
+    window.addEventListener("mousemove", onMouseMove);
+
+    window.addEventListener("mousedown", () => shoot());
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      const p = player.current;
+
+      // Movement vector
+      let dx = 0,
+        dy = 0;
+      const forward = p.moving.forward ? 1 : 0;
+      const back = p.moving.back ? 1 : 0;
+      const left = p.moving.left ? 1 : 0;
+      const right = p.moving.right ? 1 : 0;
+      const rad = (p.angle * Math.PI) / 180;
+      const cos = Math.cos(rad),
+        sin = Math.sin(rad);
+      const moveSpeed = p.speed * dt;
+      dx += (forward - back) * cos * moveSpeed;
+      dy += (forward - back) * sin * moveSpeed;
+      dx += (right - left) * sin * -moveSpeed;
+      dy += (right - left) * cos * moveSpeed;
+
+      movePlayer(dx, dy);
+
+      // Spawn bots
+      if (bots.current.length < maxBots && now - lastSpawn.current > 1200) {
+        spawnBot();
+        lastSpawn.current = now;
+      }
+
+      // Move bots and check collision with player
+      for (let i = bots.current.length - 1; i >= 0; i--) {
+        const b = bots.current[i];
+        moveBot(b, dt);
+
+        // Check if close enough to attack player
+        const distToPlayer = Math.hypot(p.x - b.x, p.y - b.y);
+        if (distToPlayer < 40) {
+          p.health -= 3;
+          if (p.health <= 0) {
+            p.health = 100;
+            setScore(0);
+            bots.current = [];
+            break;
+          }
+        }
+        if (b.health <= 0) {
+          bots.current.splice(i, 1);
+          setScore((s) => s + 1);
+        }
+      }
+
+      // Draw background grass floor - green with a subtle grid pattern
+      ctx.fillStyle = "#4caf50";
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.strokeStyle = "#388e3c";
+      ctx.lineWidth = 1;
+      const gridSize = 40;
+      for (let x = 0; x < width; x += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+        ctx.stroke();
+      }
+      for (let y = 0; y < height; y += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+      }
+
+      // Draw walls as dark rectangles
+      ctx.fillStyle = "#5d4037";
+      for (const w of walls) {
+        // Calculate wall position relative to player to center player on screen
+        const wx = width / 2 + (w.x - p.x);
+        const wy = height / 2 + (w.y - p.y);
+        ctx.fillRect(wx, wy, w.width, w.height);
+      }
+
+      // Draw bots as Roblox characters
+      for (const b of bots.current) {
+        const bx = width / 2 + (b.x - p.x);
+        const by = height / 2 + (b.y - p.y);
+        drawRobloxCharacter(ctx, bx, by, 40, "#e74c3c");
+      }
+
+      // Draw player at center bottom as Roblox character in blue
+      drawRobloxCharacter(ctx, width / 2, height * 0.75, 50, "#2980b9");
+
+      // Draw HUD info
+      ctx.fillStyle = "white";
+      ctx.font = "20px monospace";
+      ctx.fillText(`Health: ${Math.max(0, Math.round(p.health))}`, 20, 30);
+      ctx.fillText(`Score: ${score}`, 20, 60);
+      const ammo = ammoInfo;
+      ctx.fillText(`${ammo.name} [${ammo.inMag} / ${ammo.reserve}]`, 20, height - 30);
+
+      lastTime = now;
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+
+    function shoot() {
+      const now = performance.now();
+      const w = weapons[weaponIndex];
+      const fireInterval = 60000 / w.rpm;
+      if (now - lastShot.current < fireInterval) return;
+      lastShot.current = now;
+
+      setAmmoInfo((ai) => {
+        if (ai.inMag <= 0) return ai;
+        return { ...ai, inMag: ai.inMag - 1 };
+      });
+
+      const p = player.current;
+
+      // Raycast bullet in facing direction, check walls and bots
+
+      // Calculate bullet path as a line from player in facing angle up to weapon range
+      const rad = (p.angle * Math.PI) / 180;
+      const bx = p.x;
+      const by = p.y;
+      const dx = Math.cos(rad);
+      const dy = Math.sin(rad);
+      const range = w.range || 1000;
+
+      // We'll step along the bullet path checking collision with walls and bots
+      const step = 10;
+      for (let dist = 0; dist < range; dist += step) {
+        const px = bx + dx * dist;
+        const py = by + dy * dist;
+
+        // Check wall collision — if bullet hits wall, stop bullet
+        let hitWall = false;
+        for (const w of walls) {
+          if (px > w.x && px < w.x + w.width && py > w.y && py < w.y + w.height) {
+            hitWall = true;
+            break;
+          }
+        }
+        if (hitWall) break;
+
+        // Check bot collision (circle radius ~18)
+        for (const b of bots.current) {
+          const distBot = Math.hypot(px - b.x, py - b.y);
+          if (distBot < 18) {
+            b.health -= w.damage;
+            return; // bullet stops after hitting one bot
+          }
+        }
+      }
+    }
+
+    function reload() {
+      setAmmoInfo((ai) => {
+        const w = weapons[weaponIndex];
+        const need = w.mag - ai.inMag;
+        const take = Math.min(need, ai.reserve);
+        return { ...ai, inMag: ai.inMag + take, reserve: ai.reserve - take };
+      });
+    }
+
+    return () => {
+      window.removeEventListener("keydown", keyDown);
+      window.removeEventListener("keyup", keyUp);
+      window.removeEventListener("mousemove", onMouseMove);
+    };
+  }, [weaponIndex, score, ammoInfo]);
+
+  return (
+    <div className="p-4 max-w-screen-lg mx-auto" style={{ userSelect: "none" }}>
+      <h2 className="text-xl font-semibold mb-2">Roblox Style FPS - Chromebook Compatible</h2>
+      <p className="mb-2 text-sm text-gray-600">
+        WASD to move • Mouse to look • Click to shoot • 1-4 to change weapons • R to reload
+      </p>
+      <div
+        className="bg-black inline-block shadow-lg border-2 border-gray-800"
+        style={{ cursor: "crosshair" }}
+      >
+        <canvas ref={canvasRef} style={{ display: "block" }} />
+      </div>
+      <div className="mt-3 flex gap-3 items-center">
+        <button
+          className="px-3 py-1 rounded bg-gray-800 text-white"
+          onClick={() => {
+            bots.current = [];
+            setScore(0);
+            player.current.health = 100;
+          }}
+        >
+          Reset
+        </button>
+      </div>
+    </div>
+  );
+}
